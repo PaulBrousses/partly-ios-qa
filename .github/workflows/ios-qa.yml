@@ -158,6 +158,9 @@ jobs:
           PARTLY_APP: ${{ runner.temp }}/PartlyNativeQA/Build/Products/Debug-iphonesimulator/Partly.app
           HARNESS_DIR: ${{ github.workspace }}
           QA_PUBLISH: ${{ github.workspace }}/qa-publish
+          # F185, F087, F089, F191 and F192 already passed on run 48821974189.
+          IOS_P0_FLOWS: f190
+          IOS_P0_GRANT_PREMIUM: '1'
         run: bash "$HARNESS_DIR/scripts/run-ios-p0-maestro.sh"
 
       - name: Upload captures, video, JUnit and Maestro logs

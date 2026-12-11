@@ -80,6 +80,18 @@ async function main() {
     name: 'Paid reminder',
     fields: { settlements: [paidRow('pay-settled', 'native-ref-settled')] },
   });
+  // F190 queues the refused save only for a premium account. Free accounts
+  // stop earlier with a different alert and never reach the deletion fence.
+  if (process.env.IOS_P0_GRANT_PREMIUM === '1') {
+    await db.collection('users').doc(owner).set({
+      subscription: {
+        plan: 'premium',
+        status: 'active',
+        currentPeriodEnd: '2027-12-31T00:00:00.000Z',
+      },
+    }, { merge: true });
+    console.error('[ios-p0-seed] premium', owner);
+  }
   const alice = await admin.auth().createCustomToken(owner);
   const bob = await admin.auth().createCustomToken(peer);
   fs.writeFileSync(tokenFile, JSON.stringify({ alice, bob }), { mode: 0o600 });

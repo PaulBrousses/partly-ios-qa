@@ -1,0 +1,32 @@
+# F190 part 2. The shell has already blocked Firestore, Functions and Storage.
+# NetInfo still reports the simulator as connected, so the save is attempted
+# online, fails, and is handed to the offline queue, which the sealed journal
+# refuses. The typed title stays in the form; absence is checked after reconnect.
+appId: com.pepite-webagency.partly
+---
+- extendedWaitUntil:
+    visible:
+      id: expense-save-btn
+    timeout: 20000
+- tapOn:
+    id: expense-save-btn
+- runFlow:
+    when:
+      visible:
+        text: "(?s).*What do your friends call you.*"
+    commands:
+      - tapOn: "Continue"
+      - tapOn:
+          id: expense-save-btn
+- extendedWaitUntil:
+    visible:
+      text: "(?s)Unable to save expense.*"
+    timeout: 60000
+- takeScreenshot: p0-deletion-offline-refused
+- tapOn:
+    text: "OK"
+    optional: true
+- assertVisible:
+    id: expense-screen-root
+- assertNotVisible:
+    id: screenshot-space-detail-root

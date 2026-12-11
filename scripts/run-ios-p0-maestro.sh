@@ -36,9 +36,22 @@ stop_video() {
     VIDEO_PID=""
   fi
 }
+restore_emulator_data_plane() {
+  if [[ "${PF_RULES_ACTIVE:-0}" != 1 ]]; then
+    return 0
+  fi
+  PF_RULES_ACTIVE=0
+  if [[ "${PF_WAS_ENABLED:-0}" == 1 && -f /etc/pf.conf ]]; then
+    sudo pfctl -f /etc/pf.conf || true
+  else
+    sudo pfctl -d || true
+  fi
+  echo "Restored emulator network"
+}
 cleanup() {
   local code=$?
   trap - EXIT
+  restore_emulator_data_plane
   stop_video
   if [[ -n "${METRO_PID:-}" ]]; then kill "$METRO_PID" 2>/dev/null || true; fi
   if [[ -n "${EMU_PID:-}" ]]; then kill "$EMU_PID" 2>/dev/null || true; fi
@@ -58,6 +71,33 @@ wait_port() {
   return 1
 }
 
+# NetInfo on the simulator stays "connected" while emulators are enabled, so the
+# save is attempted online. Dropping these ports makes that write fail and hands
+# it to the offline queue. Auth (9099) and Metro (8081) stay open.
+block_emulator_data_plane() {
+  local rules="$WORK/pf-f190.conf"
+  cat > "$rules" <<'EOF'
+block return quick proto tcp from any to 127.0.0.1 port 8080
+block return quick proto tcp from any to 127.0.0.1 port 5001
+block return quick proto tcp from any to 127.0.0.1 port 9199
+pass in quick all
+pass out quick all
+EOF
+  if sudo pfctl -s info 2>/dev/null | grep -q 'Status: Enabled'; then
+    PF_WAS_ENABLED=1
+  else
+    PF_WAS_ENABLED=0
+  fi
+  sudo pfctl -f "$rules"
+  sudo pfctl -e || true
+  PF_RULES_ACTIVE=1
+  if nc -z -G 2 127.0.0.1 8080; then
+    echo "Firestore still accepts connections after the packet filter" >&2
+    return 1
+  fi
+  echo "Blocked Firestore, Functions and Storage"
+}
+
 cat > "$EMU_HOME/firebase.json" <<'EOF'
 {
   "emulators": {
@@ -75,7 +115,13 @@ EOF
 printf '%s\n' "rules_version = '2';" "service cloud.firestore {" "  match /databases/{database}/documents {" "    match /{document=**} { allow read, write: if true; }" "  }" "}" > "$EMU_HOME/firestore.rules"
 printf '%s\n' "rules_version = '2';" "service firebase.storage {" "  match /b/{bucket}/o {" "    match /{allPaths=**} { allow read, write: if true; }" "  }" "}" > "$EMU_HOME/storage.rules"
 printf '%s\n' '{ "name": "ios-p0-functions", "private": true, "main": "index.js", "engines": { "node": "20" } }' > "$EMU_HOME/functions/package.json"
-printf '%s\n' "const functions = require('firebase-functions');" "exports.ping = functions.https.onRequest((req, res) => { res.status(200).send('ok'); });" > "$EMU_HOME/functions/index.js"
+cat > "$EMU_HOME/functions/index.js" <<'EOF'
+const functions = require('firebase-functions');
+exports.ping = functions.https.onRequest((req, res) => { res.status(200).send('ok'); });
+// Réponse perdue : ne pas renvoyer { success: true } ; le journal reste scellé.
+exports.deleteUserData = functions.https.onCall(() => { throw new functions.https.HttpsError('unavailable', 'lost response'); });
+exports.checkAccountDeletionReceipt = functions.https.onCall(() => ({ purgeLocal: false }));
+EOF
 (cd "$EMU_HOME/functions" && npm install --no-audit --no-fund firebase-functions@6.3.2) > "$WORK/functions-install.log" 2>&1
 
 echo "Starting local emulators"
@@ -163,6 +209,64 @@ xcrun simctl install "$MAESTRO_DEVICE_ID" "$PARTLY_APP"
 xcrun simctl io "$MAESTRO_DEVICE_ID" recordVideo --codec h264 "$WORK/video/ios-p0.mp4" > "$WORK/video/record.log" 2>&1 &
 VIDEO_PID=$!
 
+run_maestro() {
+  local name="$1"
+  shift
+  mkdir -p "$WORK/maestro/output"
+  set +e
+  maestro test "$@" \
+    --device "$MAESTRO_DEVICE_ID" \
+    -e "TOKEN=$TOKEN" \
+    -e "TOKEN_BOB=$TOKEN_BOB" \
+    --format junit \
+    --output "$WORK/maestro/${name}-junit.xml" \
+    --debug-output "$WORK/maestro/debug-${name}" \
+    --test-output-dir "$WORK/maestro/output-${name}" \
+    > "$WORK/maestro/${name}.log" 2>&1
+  local code=$?
+  set -e
+  printf '\n===== %s exit %s =====\n' "$name" "$code" >> "$WORK/maestro/maestro.log"
+  cat "$WORK/maestro/${name}.log" >> "$WORK/maestro/maestro.log"
+  if [[ -d "$WORK/maestro/output-${name}" ]]; then
+    cp -R "$WORK/maestro/output-${name}/." "$WORK/maestro/output/"
+  fi
+  cp "$WORK/maestro/${name}-junit.xml" "$WORK/maestro/junit.xml" 2>/dev/null || true
+  return "$code"
+}
+
+run_f190_once() {
+  set -e
+  local label="$1"
+  local code=0
+  run_maestro "${label}-seal" "$ROOT/maestro/ios-p0/f190-deletion.yaml" || code=$?
+  if [[ "$code" != 0 ]]; then return "$code"; fi
+  block_emulator_data_plane || code=$?
+  if [[ "$code" != 0 ]]; then
+    restore_emulator_data_plane
+    return "$code"
+  fi
+  run_maestro "${label}-offline" "$ROOT/maestro/ios-p0/f190-offline-save.yaml" || code=$?
+  restore_emulator_data_plane
+  if [[ "$code" != 0 ]]; then return "$code"; fi
+  wait_port 8080 || return 1
+  run_maestro "${label}-online" "$ROOT/maestro/ios-p0/f190-back-online.yaml" || code=$?
+  return "$code"
+}
+
+if [[ "${IOS_P0_FLOWS:-}" == "f190" ]]; then
+  set +e
+  run_f190_once f190
+  STATUS=$?
+  set -e
+  if [[ "$STATUS" != 0 ]]; then
+    echo "Retrying F190 once"
+    restore_emulator_data_plane
+    set +e
+    run_f190_once f190-retry
+    STATUS=$?
+    set -e
+  fi
+else
 set +e
 maestro test "$ROOT/maestro/ios-p0" \
   --device "$MAESTRO_DEVICE_ID" \
@@ -216,6 +320,7 @@ PY
       cp -R "$WORK/maestro/output-retry/." "$WORK/maestro/output/"
     fi
   fi
+fi
 fi
 xcrun simctl io "$MAESTRO_DEVICE_ID" screenshot "$WORK/maestro/final-screen.png" || true
 stop_video

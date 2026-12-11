@@ -1,0 +1,20 @@
+# F190 part 3. Firestore is reachable again. The refused expense must not be listed.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-space-detail?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-space-detail-root
+    timeout: 60000
+- assertNotVisible: "After account deletion"
+- takeScreenshot: f190-expense-absent-online
