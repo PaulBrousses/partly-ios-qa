@@ -125,6 +125,13 @@ jobs:
           print('demo-partly API key is 39 characters')
           PY
 
+      - name: Boot the simulator before the long compile
+        working-directory: app
+        env:
+          E2E_PLATFORM: ios
+          E2E_DEVICE_SUFFIX: iphone
+        run: node scripts/e2e/ensureIosSimulatorBooted.cjs --emit-shell-export
+
       - name: Compile the simulator app
         working-directory: app
         run: |

@@ -25,6 +25,7 @@ export EXPO_NO_TELEMETRY=1
 export E2E_SEED_LANG=en
 export DEMO_ZONE=eu_euro
 export MAESTRO_CLI_NO_ANALYTICS=1
+export MAESTRO_DRIVER_STARTUP_TIMEOUT="${MAESTRO_DRIVER_STARTUP_TIMEOUT:-180000}"
 export IOS_P0_TOKEN_FILE="$TOKEN_FILE"
 
 cleanup() {
@@ -95,6 +96,7 @@ mkdir -p "$ROOT/maestro/ios-p0"
 cp "$HARNESS_DIR/maestro/ios-p0/"*.yaml "$ROOT/maestro/ios-p0/"
 
 if ! command -v maestro >/dev/null 2>&1; then
+  export MAESTRO_VERSION="${MAESTRO_VERSION:-2.13.0}"
   curl -fsSL "https://get.maestro.mobile.dev" | bash
   export PATH="$PATH:$HOME/.maestro/bin"
 fi
@@ -108,6 +110,19 @@ export MAESTRO_DEVICE_ID="$(
 )"
 : "${MAESTRO_DEVICE_ID:?no simulator udid}"
 xcrun simctl bootstatus "$MAESTRO_DEVICE_ID" -b
+# A simulator booted moments ago fails XCTest with "Timed out waiting for AX loaded".
+# The workflow boots it before xcodebuild; this only waits if that boot did not stick.
+boot_raw="$(xcrun simctl spawn "$MAESTRO_DEVICE_ID" sysctl -n kern.boottime 2>/dev/null || true)"
+boot_sec="$(printf '%s' "$boot_raw" | sed -n 's/.*sec = \([0-9][0-9]*\).*/\1/p')"
+if [[ -n "$boot_sec" ]]; then
+  boot_age="$(( $(date +%s) - boot_sec ))"
+  if (( boot_age < 180 )); then
+    echo "Simulator booted ${boot_age}s ago; waiting $((180 - boot_age))s for accessibility"
+    sleep "$((180 - boot_age))"
+  else
+    echo "Simulator booted ${boot_age}s ago"
+  fi
+fi
 xcrun simctl install "$MAESTRO_DEVICE_ID" "$PARTLY_APP"
 xcrun simctl io "$MAESTRO_DEVICE_ID" recordVideo --codec h264 "$WORK/video/ios-p0.mp4" > "$WORK/video/record.log" 2>&1 &
 VIDEO_PID=$!
@@ -141,6 +156,18 @@ if [[ -d "$WORK/maestro/output" ]]; then
       done
 fi
 if [[ -f "$WORK/video/ios-p0.mp4" ]]; then cp "$WORK/video/ios-p0.mp4" "$QA_PUBLISH/video/ios-p0.mp4"; fi
+copy_text_logs() {
+  local root="$1"
+  [[ -d "$root" ]] || return 0
+  find "$root" -type f \( -name '*.log' -o -name '*.txt' \) -print0 \
+    | while IFS= read -r -d '' file; do
+        rel="${file#"$root"/}"
+        rel="${rel//\//__}"
+        cp "$file" "$QA_PUBLISH/logs/$rel"
+      done
+}
+copy_text_logs "$WORK/maestro/debug" || true
+copy_text_logs "$HOME/.maestro/tests" || true
 find "$QA_PUBLISH" -type f \( -name '*.log' -o -name '*.xml' -o -name '*.txt' \) -print0 \
   | while IFS= read -r -d '' file; do
       perl -i -pe 's/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
