@@ -10,14 +10,6 @@ appId: com.pepite-webagency.partly
     timeout: 20000
 - tapOn:
     id: expense-save-btn
-- runFlow:
-    when:
-      visible:
-        text: "(?s).*What do your friends call you.*"
-    commands:
-      - tapOn: "Continue"
-      - tapOn:
-          id: expense-save-btn
 - extendedWaitUntil:
     visible:
       text: "(?s)Unable to save expense.*"

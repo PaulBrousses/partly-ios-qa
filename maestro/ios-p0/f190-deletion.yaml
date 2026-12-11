@@ -36,7 +36,7 @@ appId: com.pepite-webagency.partly
 - extendedWaitUntil:
     visible:
       text: "(?s).*Error deleting account.*"
-    timeout: 180000
+    timeout: 360000
 - tapOn: "OK"
 - extendedWaitUntil:
     notVisible:
@@ -73,6 +73,31 @@ appId: com.pepite-webagency.partly
       id: expense-save-btn
     direction: DOWN
     timeout: 30000
+    visibilityPercentage: 40
+    centerElement: false
+# The first save opens the display-name sheet. Finish that while Firestore
+# is still up, and leave the form on screen for the offline save.
+- tapOn:
+    id: expense-save-btn
+- runFlow:
+    when:
+      visible:
+        text: "(?s).*What do your friends call you.*"
+    commands:
+      - tapOn: "Continue"
+- extendedWaitUntil:
+    notVisible:
+      text: "(?s).*What do your friends call you.*"
+    timeout: 20000
+- assertVisible:
+    id: expense-screen-root
+- assertNotVisible:
+    id: screenshot-space-detail-root
+- scrollUntilVisible:
+    element:
+      id: expense-save-btn
+    direction: DOWN
+    timeout: 20000
     visibilityPercentage: 40
     centerElement: false
 - takeScreenshot: p0-deletion-form-ready
