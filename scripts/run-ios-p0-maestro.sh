@@ -53,6 +53,7 @@ cleanup() {
   trap - EXIT
   restore_emulator_data_plane
   stop_video
+  publish_qa || true
   if [[ -n "${METRO_PID:-}" ]]; then kill "$METRO_PID" 2>/dev/null || true; fi
   if [[ -n "${EMU_PID:-}" ]]; then kill "$EMU_PID" 2>/dev/null || true; fi
   rm -f "$TOKEN_FILE"
@@ -225,6 +226,7 @@ run_maestro() {
     > "$WORK/maestro/${name}.log" 2>&1
   local code=$?
   set -e
+  echo "Maestro phase $name exit $code"
   printf '\n===== %s exit %s =====\n' "$name" "$code" >> "$WORK/maestro/maestro.log"
   cat "$WORK/maestro/${name}.log" >> "$WORK/maestro/maestro.log"
   if [[ -d "$WORK/maestro/output-${name}" ]]; then
@@ -235,7 +237,7 @@ run_maestro() {
 }
 
 run_f190_once() {
-  set -e
+  set +e
   local label="$1"
   local code=0
   run_maestro "${label}-seal" "$ROOT/maestro/ios-p0/f190-deletion.yaml" || code=$?
@@ -253,18 +255,59 @@ run_f190_once() {
   return "$code"
 }
 
+publish_qa() {
+  if [[ "${QA_PUBLISHED:-0}" == 1 ]]; then
+    return 0
+  fi
+  QA_PUBLISHED=1
+  mkdir -p "$QA_PUBLISH/screenshots" "$QA_PUBLISH/video" "$QA_PUBLISH/logs"
+  cp "$WORK/maestro/junit.xml" "$QA_PUBLISH/junit.xml" 2>/dev/null || true
+  cp "$WORK/maestro/maestro.log" "$QA_PUBLISH/logs/maestro.log" 2>/dev/null || true
+  cp "$WORK/maestro/final-screen.png" "$QA_PUBLISH/screenshots/final-screen.png" 2>/dev/null || true
+  if [[ -d "$WORK/maestro/output" ]]; then
+    find "$WORK/maestro/output" -type f \( -name '*.png' -o -name 'crash-report.txt' -o -name 'maestro.log' \) -print0 \
+      | while IFS= read -r -d '' file; do
+          rel="${file#"$WORK/maestro/output/"}"
+          dest="$QA_PUBLISH/screenshots/$rel"
+          mkdir -p "$(dirname "$dest")"
+          cp "$file" "$dest"
+        done
+  fi
+  if [[ -f "$WORK/video/ios-p0.mp4" ]]; then cp "$WORK/video/ios-p0.mp4" "$QA_PUBLISH/video/ios-p0.mp4"; fi
+  copy_text_logs() {
+    local root="$1"
+    [[ -d "$root" ]] || return 0
+    find "$root" -type f \( -name '*.log' -o -name '*.txt' \) -print0 \
+      | while IFS= read -r -d '' file; do
+          rel="${file#"$root"/}"
+          rel="${rel//\//__}"
+          cp "$file" "$QA_PUBLISH/logs/$rel"
+        done
+  }
+  copy_text_logs "$WORK/maestro/debug" || true
+  copy_text_logs "$HOME/.maestro/tests" || true
+  find "$QA_PUBLISH" -type f \( -name '*.log' -o -name '*.xml' -o -name '*.txt' \) -print0 \
+    | while IFS= read -r -d '' file; do
+        perl -i -pe 's/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){1,2}/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
+      done
+  if grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH"; then
+    echo "Refusing to publish artefacts that still contain a credential" >&2
+    grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH" | while IFS= read -r file; do
+      rm -f "$file"
+    done
+    return 1
+  fi
+}
+
 if [[ "${IOS_P0_FLOWS:-}" == "f190" ]]; then
   set +e
   run_f190_once f190
   STATUS=$?
-  set -e
   if [[ "$STATUS" != 0 ]]; then
     echo "Retrying F190 once"
     restore_emulator_data_plane
-    set +e
     run_f190_once f190-retry
     STATUS=$?
-    set -e
   fi
 else
 set +e
@@ -325,44 +368,5 @@ fi
 xcrun simctl io "$MAESTRO_DEVICE_ID" screenshot "$WORK/maestro/final-screen.png" || true
 stop_video
 echo "Maestro exit $STATUS"
-
-mkdir -p "$QA_PUBLISH/screenshots" "$QA_PUBLISH/video" "$QA_PUBLISH/logs"
-cp "$WORK/maestro/junit.xml" "$QA_PUBLISH/junit.xml" 2>/dev/null || true
-cp "$WORK/maestro/maestro.log" "$QA_PUBLISH/logs/maestro.log" 2>/dev/null || true
-cp "$WORK/maestro/final-screen.png" "$QA_PUBLISH/screenshots/final-screen.png" 2>/dev/null || true
-if [[ -d "$WORK/maestro/output" ]]; then
-  find "$WORK/maestro/output" -type f \( -name '*.png' -o -name 'crash-report.txt' -o -name 'maestro.log' \) -print0 \
-    | while IFS= read -r -d '' file; do
-        rel="${file#"$WORK/maestro/output/"}"
-        dest="$QA_PUBLISH/screenshots/$rel"
-        mkdir -p "$(dirname "$dest")"
-        cp "$file" "$dest"
-      done
-fi
-if [[ -f "$WORK/video/ios-p0.mp4" ]]; then cp "$WORK/video/ios-p0.mp4" "$QA_PUBLISH/video/ios-p0.mp4"; fi
-copy_text_logs() {
-  local root="$1"
-  [[ -d "$root" ]] || return 0
-  find "$root" -type f \( -name '*.log' -o -name '*.txt' \) -print0 \
-    | while IFS= read -r -d '' file; do
-        rel="${file#"$root"/}"
-        rel="${rel//\//__}"
-        cp "$file" "$QA_PUBLISH/logs/$rel"
-      done
-}
-copy_text_logs "$WORK/maestro/debug" || true
-copy_text_logs "$HOME/.maestro/tests" || true
-# Emulator custom tokens are unsigned JWTs (empty signature). Require a header
-# and one or two following segments, including an empty signature.
-find "$QA_PUBLISH" -type f \( -name '*.log' -o -name '*.xml' -o -name '*.txt' \) -print0 \
-  | while IFS= read -r -d '' file; do
-      perl -i -pe 's/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){1,2}/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
-    done
-if grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH"; then
-  echo "Refusing to publish artefacts that still contain a credential" >&2
-  grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH" | while IFS= read -r file; do
-    rm -f "$file"
-  done
-  exit 1
-fi
+publish_qa || true
 exit "$STATUS"
