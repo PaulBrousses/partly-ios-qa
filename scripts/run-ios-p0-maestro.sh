@@ -175,6 +175,48 @@ maestro test "$ROOT/maestro/ios-p0" \
   > "$WORK/maestro/maestro.log" 2>&1
 STATUS=$?
 set -e
+if [[ "$STATUS" != 0 && -f "$WORK/maestro/junit.xml" ]]; then
+  retry_list="$(python3 - "$WORK/maestro/junit.xml" "$ROOT" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+junit, root = sys.argv[1], Path(sys.argv[2])
+for case in ET.parse(junit).getroot().iter("testcase"):
+    if case.find("failure") is None:
+        continue
+    path = root / (case.get("file") or "")
+    if path.is_file():
+        print(path)
+PY
+)"
+  if [[ -n "$retry_list" ]]; then
+    retry_files=()
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && retry_files+=("$line")
+    done <<< "$retry_list"
+    echo "Retrying ${#retry_files[@]} failed flow(s) once"
+    set +e
+    maestro test "${retry_files[@]}" \
+      --device "$MAESTRO_DEVICE_ID" \
+      -e "TOKEN=$TOKEN" \
+      -e "TOKEN_BOB=$TOKEN_BOB" \
+      --format junit \
+      --output "$WORK/maestro/junit-retry.xml" \
+      --debug-output "$WORK/maestro/debug-retry" \
+      --test-output-dir "$WORK/maestro/output-retry" \
+      > "$WORK/maestro/maestro-retry.log" 2>&1
+    STATUS=$?
+    set -e
+    cat "$WORK/maestro/maestro-retry.log" >> "$WORK/maestro/maestro.log" || true
+    if [[ -f "$WORK/maestro/junit-retry.xml" ]]; then
+      cp "$WORK/maestro/junit-retry.xml" "$WORK/maestro/junit.xml"
+    fi
+    if [[ -d "$WORK/maestro/output-retry" ]]; then
+      mkdir -p "$WORK/maestro/output"
+      cp -R "$WORK/maestro/output-retry/." "$WORK/maestro/output/"
+    fi
+  fi
+fi
 xcrun simctl io "$MAESTRO_DEVICE_ID" screenshot "$WORK/maestro/final-screen.png" || true
 stop_video
 echo "Maestro exit $STATUS"

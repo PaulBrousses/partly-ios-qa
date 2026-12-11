@@ -62,6 +62,9 @@ appId: com.pepite-webagency.partly
     id: expense-amount-input
 - eraseText: 30
 - inputText: "17"
+- tapOn:
+    id: expense-title-input
+- inputText: "After account deletion"
 - hideKeyboard:
     optional: true
 - scrollUntilVisible:
