@@ -29,13 +29,17 @@ appId: com.pepite-webagency.partly
     optional: true
 - takeScreenshot: p0-deletion-form-ready
 - openLink: "partly://e2e-settings"
+# The row's accessible name is longer than the title, and the tab bar
+# stops Maestro from centering it. Match a substring and accept a partial view.
 - scrollUntilVisible:
     element:
-      text: "Delete my account"
+      text: "(?s).*Delete my account.*"
     direction: DOWN
     timeout: 60000
-    centerElement: true
-- tapOn: "Delete my account"
+    visibilityPercentage: 40
+    centerElement: false
+- tapOn:
+    text: "(?s).*Delete my account.*"
 - assertVisible:
     id: account-deletion-reason-modal
 - tapOn:
@@ -65,8 +69,25 @@ appId: com.pepite-webagency.partly
       id: expense-save-btn
     direction: DOWN
     timeout: 30000
+    visibilityPercentage: 40
+    centerElement: false
 - tapOn:
     id: expense-save-btn
+- runFlow:
+    when:
+      visible:
+        text: "(?s).*What do your friends call you.*"
+    commands:
+      - tapOn: "Continue"
+      - scrollUntilVisible:
+          element:
+            id: expense-save-btn
+          direction: DOWN
+          timeout: 20000
+          visibilityPercentage: 40
+          centerElement: false
+      - tapOn:
+          id: expense-save-btn
 - extendedWaitUntil:
     visible:
       text: "(?s)Unable to save expense.*"

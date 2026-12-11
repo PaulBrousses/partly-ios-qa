@@ -28,10 +28,18 @@ export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_DRIVER_STARTUP_TIMEOUT="${MAESTRO_DRIVER_STARTUP_TIMEOUT:-180000}"
 export IOS_P0_TOKEN_FILE="$TOKEN_FILE"
 
+stop_video() {
+  if [[ -n "${VIDEO_PID:-}" ]]; then
+    # simctl recordVideo finalises the mp4 on SIGINT. SIGTERM leaves an empty file.
+    kill -INT "$VIDEO_PID" 2>/dev/null || true
+    wait "$VIDEO_PID" 2>/dev/null || true
+    VIDEO_PID=""
+  fi
+}
 cleanup() {
   local code=$?
   trap - EXIT
-  if [[ -n "${VIDEO_PID:-}" ]]; then kill "$VIDEO_PID" 2>/dev/null || true; wait "$VIDEO_PID" 2>/dev/null || true; fi
+  stop_video
   if [[ -n "${METRO_PID:-}" ]]; then kill "$METRO_PID" 2>/dev/null || true; fi
   if [[ -n "${EMU_PID:-}" ]]; then kill "$EMU_PID" 2>/dev/null || true; fi
   rm -f "$TOKEN_FILE"
@@ -91,6 +99,34 @@ echo "Starting Metro"
 npx expo start --dev-client --port 8081 > "$WORK/metro.log" 2>&1 &
 METRO_PID=$!
 wait_port 8081
+echo "Waiting until Metro can serve the iOS bundle"
+metro_ready=0
+for attempt in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:8081/status" 2>/dev/null | grep -q 'packager-status:running'; then
+    metro_ready=1
+    break
+  fi
+  sleep 2
+done
+if [[ "$metro_ready" != 1 ]]; then
+  echo "Metro status did not become running" >&2
+  exit 1
+fi
+echo "Compiling the iOS bundle before the first launch"
+bundle_ok=0
+for attempt in $(seq 1 8); do
+  if curl -fsS --max-time 180 -o /dev/null \
+    "http://127.0.0.1:8081/index.bundle?platform=ios&dev=true&hot=false&lazy=true&transform.engine=hermes&transform.bytecode=1&transform.routerRoot=app&unstable_transformProfile=hermes-stable"; then
+    bundle_ok=1
+    break
+  fi
+  echo "Bundle request failed (attempt $attempt)" >&2
+  sleep 5
+done
+if [[ "$bundle_ok" != 1 ]]; then
+  echo "Metro did not serve the iOS bundle" >&2
+  exit 1
+fi
 
 mkdir -p "$ROOT/maestro/ios-p0"
 cp "$HARNESS_DIR/maestro/ios-p0/"*.yaml "$ROOT/maestro/ios-p0/"
@@ -140,6 +176,7 @@ maestro test "$ROOT/maestro/ios-p0" \
 STATUS=$?
 set -e
 xcrun simctl io "$MAESTRO_DEVICE_ID" screenshot "$WORK/maestro/final-screen.png" || true
+stop_video
 echo "Maestro exit $STATUS"
 
 mkdir -p "$QA_PUBLISH/screenshots" "$QA_PUBLISH/video" "$QA_PUBLISH/logs"
@@ -168,12 +205,17 @@ copy_text_logs() {
 }
 copy_text_logs "$WORK/maestro/debug" || true
 copy_text_logs "$HOME/.maestro/tests" || true
+# Emulator custom tokens are unsigned JWTs (empty signature). Require a header
+# and one or two following segments, including an empty signature.
 find "$QA_PUBLISH" -type f \( -name '*.log' -o -name '*.xml' -o -name '*.txt' \) -print0 \
   | while IFS= read -r -d '' file; do
-      perl -i -pe 's/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
+      perl -i -pe 's/eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){1,2}/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
     done
-if grep -R -q -E 'eyJ[A-Za-z0-9_-]{20,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH"; then
+if grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH"; then
   echo "Refusing to publish artefacts that still contain a credential" >&2
+  grep -R -l -E 'eyJ[A-Za-z0-9_-]{8,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH" | while IFS= read -r file; do
+    rm -f "$file"
+  done
   exit 1
 fi
 exit "$STATUS"

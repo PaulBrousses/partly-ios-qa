@@ -31,8 +31,26 @@ appId: com.pepite-webagency.partly
       id: expense-save-btn
     direction: DOWN
     timeout: 30000
+    visibilityPercentage: 40
+    centerElement: false
 - tapOn:
     id: expense-save-btn
+# A seeded auth user with no profile name is asked before the expense is stored.
+- runFlow:
+    when:
+      visible:
+        text: "(?s).*What do your friends call you.*"
+    commands:
+      - tapOn: "Continue"
+      - scrollUntilVisible:
+          element:
+            id: expense-save-btn
+          direction: DOWN
+          timeout: 20000
+          visibilityPercentage: 40
+          centerElement: false
+      - tapOn:
+          id: expense-save-btn
 - extendedWaitUntil:
     visible:
       id: screenshot-space-detail-root
