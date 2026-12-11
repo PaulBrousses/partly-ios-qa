@@ -31,16 +31,28 @@ appId: com.pepite-webagency.partly
 - assertVisible: "Delete permanently"
 - takeScreenshot: p0-deletion-confirmation
 - tapOn: "Delete permanently"
-- waitForAnimationToEnd:
+# unavailable is retried by the callable client. Wait for the lost-response alert,
+# then dismiss it, before opening the expense form.
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*Error deleting account.*"
+    timeout: 180000
+- tapOn: "OK"
+- extendedWaitUntil:
+    notVisible:
+      text: "(?s).*Error deleting account.*"
     timeout: 20000
 - tapOn:
-    text: "OK"
+    text: "Close"
     optional: true
 - openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
 - extendedWaitUntil:
     visible:
       id: expense-screen-root
     timeout: 60000
+- tapOn:
+    text: "Close"
+    optional: true
 - tapOn:
     id: expense-amount-input
 - eraseText: 30

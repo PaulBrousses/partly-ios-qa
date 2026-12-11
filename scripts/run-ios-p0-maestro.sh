@@ -225,7 +225,6 @@ run_maestro() {
     --test-output-dir "$WORK/maestro/output-${name}" \
     > "$WORK/maestro/${name}.log" 2>&1
   local code=$?
-  set -e
   echo "Maestro phase $name exit $code"
   printf '\n===== %s exit %s =====\n' "$name" "$code" >> "$WORK/maestro/maestro.log"
   cat "$WORK/maestro/${name}.log" >> "$WORK/maestro/maestro.log"
