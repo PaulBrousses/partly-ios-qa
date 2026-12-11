@@ -1,0 +1,36 @@
+# F185 / F193 — same steps as maestro/native-qa/p0-cycle.yaml, iOS bundle id.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-space-close-summary?spaceId=native-r5-paid-cycle"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-close-summary-root
+    timeout: 60000
+- tapOn:
+    id: screenshot-close-confirm
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*native-ref-current.*"
+    timeout: 20000
+- tapOn: "Current cycle"
+- extendedWaitUntil:
+    visible:
+      text: "(?s).*native-ref-previous.*"
+    timeout: 20000
+- tapOn: "Archived cycle"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-space-settlements-root
+    timeout: 60000
+- takeScreenshot: p0-financial-cycle-result

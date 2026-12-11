@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Local demo-partly emulators, Metro and Maestro. Tokens stay in RUNNER_TEMP.
+set -euo pipefail
+
+ROOT="${APP_ROOT:-$PWD}"
+cd "$ROOT"
+: "${PARTLY_APP:?PARTLY_APP must point at Partly.app}"
+: "${HARNESS_DIR:?HARNESS_DIR must point at the public harness}"
+: "${QA_PUBLISH:?QA_PUBLISH must be the artefact directory}"
+
+WORK="${IOS_P0_WORK:-${RUNNER_TEMP:-/tmp}/ios-p0-work}"
+mkdir -p "$WORK/maestro" "$WORK/video" "$QA_PUBLISH"
+TOKEN_FILE="${RUNNER_TEMP:-/tmp}/ios-p0-tokens.json"
+EMU_HOME="${RUNNER_TEMP:-/tmp}/ios-p0-emulators"
+mkdir -p "$EMU_HOME/functions"
+
+export FIREBASE_PROJECT_ID=demo-partly
+export FIRESTORE_EMULATOR_HOST=127.0.0.1:8080
+export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099
+export EXPO_PUBLIC_USE_FIREBASE_EMULATORS="${EXPO_PUBLIC_USE_FIREBASE_EMULATORS:-1}"
+export EXPO_PUBLIC_FIREBASE_EMULATOR_HOST="${EXPO_PUBLIC_FIREBASE_EMULATOR_HOST:-127.0.0.1}"
+export EXPO_PUBLIC_SCREENSHOT_AUTOMATION="${EXPO_PUBLIC_SCREENSHOT_AUTOMATION:-true}"
+export CI=1
+export EXPO_NO_TELEMETRY=1
+export E2E_SEED_LANG=en
+export DEMO_ZONE=eu_euro
+export MAESTRO_CLI_NO_ANALYTICS=1
+export IOS_P0_TOKEN_FILE="$TOKEN_FILE"
+
+cleanup() {
+  local code=$?
+  trap - EXIT
+  if [[ -n "${VIDEO_PID:-}" ]]; then kill "$VIDEO_PID" 2>/dev/null || true; wait "$VIDEO_PID" 2>/dev/null || true; fi
+  if [[ -n "${METRO_PID:-}" ]]; then kill "$METRO_PID" 2>/dev/null || true; fi
+  if [[ -n "${EMU_PID:-}" ]]; then kill "$EMU_PID" 2>/dev/null || true; fi
+  rm -f "$TOKEN_FILE"
+  exit "$code"
+}
+trap cleanup EXIT
+
+wait_port() {
+  local port="$1"
+  local attempt
+  for attempt in $(seq 1 90); do
+    if nc -z 127.0.0.1 "$port"; then return 0; fi
+    sleep 2
+  done
+  echo "Port $port did not open" >&2
+  return 1
+}
+
+cat > "$EMU_HOME/firebase.json" <<'EOF'
+{
+  "emulators": {
+    "auth": { "host": "127.0.0.1", "port": 9099 },
+    "firestore": { "host": "127.0.0.1", "port": 8080 },
+    "functions": { "host": "127.0.0.1", "port": 5001 },
+    "storage": { "host": "127.0.0.1", "port": 9199 },
+    "ui": { "enabled": false }
+  },
+  "firestore": { "rules": "firestore.rules" },
+  "storage": { "rules": "storage.rules" },
+  "functions": [{ "source": "functions", "codebase": "default" }]
+}
+EOF
+printf '%s\n' "rules_version = '2';" "service cloud.firestore {" "  match /databases/{database}/documents {" "    match /{document=**} { allow read, write: if true; }" "  }" "}" > "$EMU_HOME/firestore.rules"
+printf '%s\n' "rules_version = '2';" "service firebase.storage {" "  match /b/{bucket}/o {" "    match /{allPaths=**} { allow read, write: if true; }" "  }" "}" > "$EMU_HOME/storage.rules"
+printf '%s\n' '{ "name": "ios-p0-functions", "private": true, "main": "index.js", "engines": { "node": "20" } }' > "$EMU_HOME/functions/package.json"
+printf '%s\n' "const functions = require('firebase-functions');" "exports.ping = functions.https.onRequest((req, res) => { res.status(200).send('ok'); });" > "$EMU_HOME/functions/index.js"
+(cd "$EMU_HOME/functions" && npm install --no-audit --no-fund firebase-functions@6.3.2) > "$WORK/functions-install.log" 2>&1
+
+echo "Starting local emulators"
+(
+  cd "$EMU_HOME"
+  npx --yes firebase-tools@13.29.1 emulators:start --only auth,firestore,functions,storage --project demo-partly
+) > "$WORK/emulators.log" 2>&1 &
+EMU_PID=$!
+wait_port 9099
+wait_port 8080
+wait_port 5001
+wait_port 9199
+
+echo "Seeding local fixtures"
+node scripts/staging/seed-emulator.cjs > "$WORK/seed-emulator.log" 2>&1
+NODE_PATH="$ROOT/node_modules" node "$HARNESS_DIR/scripts/seed-ios-p0-spaces.cjs" > "$WORK/seed-spaces.log" 2>&1
+TOKEN="$(node -e 'const t=require(process.argv[1]); if(!t.alice||!t.bob) process.exit(1); process.stdout.write(t.alice)' "$TOKEN_FILE")"
+TOKEN_BOB="$(node -e 'const t=require(process.argv[1]); process.stdout.write(t.bob)' "$TOKEN_FILE")"
+
+echo "Starting Metro"
+npx expo start --dev-client --port 8081 > "$WORK/metro.log" 2>&1 &
+METRO_PID=$!
+wait_port 8081
+
+mkdir -p "$ROOT/maestro/ios-p0"
+cp "$HARNESS_DIR/maestro/ios-p0/"*.yaml "$ROOT/maestro/ios-p0/"
+
+if ! command -v maestro >/dev/null 2>&1; then
+  curl -fsSL "https://get.maestro.mobile.dev" | bash
+  export PATH="$PATH:$HOME/.maestro/bin"
+fi
+maestro --version | awk 'NR==1 || /[0-9]+\.[0-9]+/' | tail -1
+
+export E2E_PLATFORM=ios
+export E2E_DEVICE_SUFFIX=iphone
+export MAESTRO_DEVICE_ID="$(
+  node scripts/e2e/ensureIosSimulatorBooted.cjs --emit-shell-export \
+    | awk -F"'" '/^export MAESTRO_DEVICE_ID=/{print $2}'
+)"
+: "${MAESTRO_DEVICE_ID:?no simulator udid}"
+xcrun simctl bootstatus "$MAESTRO_DEVICE_ID" -b
+xcrun simctl install "$MAESTRO_DEVICE_ID" "$PARTLY_APP"
+xcrun simctl io "$MAESTRO_DEVICE_ID" recordVideo --codec h264 "$WORK/video/ios-p0.mp4" > "$WORK/video/record.log" 2>&1 &
+VIDEO_PID=$!
+
+set +e
+maestro test "$ROOT/maestro/ios-p0" \
+  --device "$MAESTRO_DEVICE_ID" \
+  -e "TOKEN=$TOKEN" \
+  -e "TOKEN_BOB=$TOKEN_BOB" \
+  --format junit \
+  --output "$WORK/maestro/junit.xml" \
+  --debug-output "$WORK/maestro/debug" \
+  --test-output-dir "$WORK/maestro/output" \
+  > "$WORK/maestro/maestro.log" 2>&1
+STATUS=$?
+set -e
+xcrun simctl io "$MAESTRO_DEVICE_ID" screenshot "$WORK/maestro/final-screen.png" || true
+echo "Maestro exit $STATUS"
+
+mkdir -p "$QA_PUBLISH/screenshots" "$QA_PUBLISH/video" "$QA_PUBLISH/logs"
+cp "$WORK/maestro/junit.xml" "$QA_PUBLISH/junit.xml" 2>/dev/null || true
+cp "$WORK/maestro/maestro.log" "$QA_PUBLISH/logs/maestro.log" 2>/dev/null || true
+cp "$WORK/maestro/final-screen.png" "$QA_PUBLISH/screenshots/final-screen.png" 2>/dev/null || true
+if [[ -d "$WORK/maestro/output" ]]; then
+  find "$WORK/maestro/output" -type f \( -name '*.png' -o -name 'crash-report.txt' -o -name 'maestro.log' \) -print0 \
+    | while IFS= read -r -d '' file; do
+        rel="${file#"$WORK/maestro/output/"}"
+        dest="$QA_PUBLISH/screenshots/$rel"
+        mkdir -p "$(dirname "$dest")"
+        cp "$file" "$dest"
+      done
+fi
+if [[ -f "$WORK/video/ios-p0.mp4" ]]; then cp "$WORK/video/ios-p0.mp4" "$QA_PUBLISH/video/ios-p0.mp4"; fi
+find "$QA_PUBLISH" -type f \( -name '*.log' -o -name '*.xml' -o -name '*.txt' \) -print0 \
+  | while IFS= read -r -d '' file; do
+      perl -i -pe 's/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/[redacted]/g; s/ghp_[A-Za-z0-9]+/[redacted]/g; s/github_pat_[A-Za-z0-9_]+/[redacted]/g; s/ghs_[A-Za-z0-9]+/[redacted]/g' "$file"
+    done
+if grep -R -q -E 'eyJ[A-Za-z0-9_-]{20,}|ghp_|github_pat_|ghs_' "$QA_PUBLISH"; then
+  echo "Refusing to publish artefacts that still contain a credential" >&2
+  exit 1
+fi
+exit "$STATUS"

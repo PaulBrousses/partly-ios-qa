@@ -1,0 +1,164 @@
+name: iOS P0 QA
+
+# Push only. Standard macos-26 runners are free on a public repository.
+# This repository holds the harness only. The private app is fetched at the
+# pinned commit with PARTLY_APP_READ_TOKEN and is not published.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-p0-qa
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      EXPO_PUBLIC_USE_FIREBASE_EMULATORS: '1'
+      EXPO_PUBLIC_FIREBASE_EMULATOR_HOST: 127.0.0.1
+      EXPO_PUBLIC_SCREENSHOT_AUTOMATION: 'true'
+      LANG: en_US.UTF-8
+      APP_REF: f06732f83fdb49bdeeecf075e0d2d9e329d7390b
+    steps:
+      - name: Checkout the harness
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Require the read-only app token
+        env:
+          PARTLY_APP_READ_TOKEN: ${{ secrets.PARTLY_APP_READ_TOKEN }}
+        run: |
+          if [ -z "$PARTLY_APP_READ_TOKEN" ]; then
+            echo "Secret PARTLY_APP_READ_TOKEN is missing." >&2
+            exit 1
+          fi
+
+      - name: Fetch the pinned private app
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: PaulBrousses/partly-app
+          ref: f06732f83fdb49bdeeecf075e0d2d9e329d7390b
+          token: ${{ secrets.PARTLY_APP_READ_TOKEN }}
+          path: app
+          persist-credentials: false
+
+      - name: Remove credentials from the app checkout
+        run: |
+          set -euo pipefail
+          git -C app remote set-url origin https://github.com/PaulBrousses/partly-app.git
+          git -C app config --local --unset-all http.https://github.com/.extraheader || true
+          git -C app config --local --unset-all http.extraheader || true
+          url="$(git -C app remote get-url origin)"
+          case "$url" in
+            *@*|*'ghp_'*|*'github_pat_'*|*'ghs_'*) echo "Credential remained on the app remote" >&2; exit 1 ;;
+          esac
+          test "$(git -C app rev-parse HEAD)" = "$APP_REF"
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: app/.nvmrc
+
+      - name: Require 6.1.2 / 283
+        working-directory: app
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./app.json").expo.version')"
+          build="$(node -p 'require("./app.json").expo.ios.buildNumber')"
+          code="$(node -p 'require("./app.json").expo.android.versionCode')"
+          echo "app $(git rev-parse --short HEAD) version=$version ios=$build android=$code"
+          test "$version" = "6.1.2"
+          test "$build" = "283"
+          test "$code" = "283"
+
+      - name: Record toolchain
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d /Applications/Xcode_26.6.app
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version
+          node --version
+          java -version
+
+      - name: Install CocoaPods 1.16.2
+        run: |
+          gem install cocoapods --version 1.16.2 --user-install --no-document
+          echo "$(ruby -e 'puts Gem.user_dir')/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies
+        working-directory: app
+        run: npm ci --no-audit --no-fund
+
+      - name: Install locked pods
+        working-directory: app
+        run: |
+          test "$(pod _1.16.2_ --version)" = 1.16.2
+          cd ios && pod _1.16.2_ install --deployment
+
+      - name: Isolate native identity
+        working-directory: app
+        run: python3 scripts/ci/prepare-native-compile-qa.py
+
+      - name: Use the 39-character demo API key
+        working-directory: app
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          from pathlib import Path
+          key = 'AIzaSyLocalEmulatorOnlyKey0000000000000'
+          if len(key) != 39 or not key.startswith('A'):
+              raise SystemExit('demo API key shape is wrong')
+          for path in ('GoogleService-Info.plist', 'ios/Partly/GoogleService-Info.plist'):
+              data = plistlib.loads(Path(path).read_bytes())
+              if data.get('PROJECT_ID') != 'demo-partly':
+                  raise SystemExit(path + ' is not the isolated demo project')
+              data['API_KEY'] = key
+              Path(path).write_bytes(plistlib.dumps(data))
+          print('demo-partly API key is 39 characters')
+          PY
+
+      - name: Compile the simulator app
+        working-directory: app
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/ios-p0"
+          xcodebuild -workspace ios/Partly.xcworkspace -scheme Partly \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/PartlyNativeQA" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_ALLOWED=NO SKIP_BUNDLING=1 build > "$RUNNER_TEMP/ios-p0/xcodebuild.log" 2>&1 || {
+              echo "xcodebuild failed. The full log is not uploaded." >&2
+              tail -40 "$RUNNER_TEMP/ios-p0/xcodebuild.log" >&2
+              exit 1
+            }
+          test -d "$RUNNER_TEMP/PartlyNativeQA/Build/Products/Debug-iphonesimulator/Partly.app"
+
+      - name: Verify privacy defaults
+        working-directory: app
+        run: python3 scripts/ci/verify-native-compile-qa.py "$RUNNER_TEMP/PartlyNativeQA/Build/Products/Debug-iphonesimulator/Partly.app"
+
+      - name: Boot simulator and run Maestro
+        working-directory: app
+        env:
+          PARTLY_APP: ${{ runner.temp }}/PartlyNativeQA/Build/Products/Debug-iphonesimulator/Partly.app
+          HARNESS_DIR: ${{ github.workspace }}
+          QA_PUBLISH: ${{ github.workspace }}/qa-publish
+        run: bash "$HARNESS_DIR/scripts/run-ios-p0-maestro.sh"
+
+      - name: Upload captures, video, JUnit and Maestro logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-p0-${{ github.sha }}
+          path: qa-publish/
+          include-hidden-files: false
+          retention-days: 7
+          if-no-files-found: warn

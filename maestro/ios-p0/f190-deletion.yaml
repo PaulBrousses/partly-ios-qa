@@ -1,0 +1,74 @@
+# F190 — settings deletion seals the local journal, then a new expense must be refused.
+# Adapted from maestro/native-qa/deletion-*.yaml. The Android files assume a
+# pre-seeded lost server response; this flow reaches that fence through the UI.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-screen-root
+    timeout: 60000
+- tapOn:
+    id: expense-amount-input
+- eraseText: 30
+- inputText: "17"
+- tapOn:
+    id: expense-title-input
+- inputText: "Native queued deletion proof"
+- hideKeyboard:
+    optional: true
+- takeScreenshot: p0-deletion-form-ready
+- openLink: "partly://e2e-settings"
+- scrollUntilVisible:
+    element:
+      text: "Delete my account"
+    direction: DOWN
+    timeout: 60000
+    centerElement: true
+- tapOn: "Delete my account"
+- assertVisible:
+    id: account-deletion-reason-modal
+- tapOn:
+    id: account-delete-reason-other
+- tapOn: "Continue"
+- assertVisible: "Delete permanently"
+- takeScreenshot: p0-deletion-confirmation
+- tapOn: "Delete permanently"
+- waitForAnimationToEnd:
+    timeout: 20000
+- tapOn:
+    text: "OK"
+    optional: true
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-screen-root
+    timeout: 60000
+- tapOn:
+    id: expense-amount-input
+- eraseText: 30
+- inputText: "17"
+- hideKeyboard:
+    optional: true
+- scrollUntilVisible:
+    element:
+      id: expense-save-btn
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: expense-save-btn
+- extendedWaitUntil:
+    visible:
+      text: "(?s)Unable to save expense.*"
+    timeout: 30000
+- takeScreenshot: p0-deletion-offline-refused

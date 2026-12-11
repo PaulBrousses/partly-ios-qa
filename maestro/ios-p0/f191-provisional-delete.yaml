@@ -1,0 +1,41 @@
+# F191 — a created expense must not be shown under a provisional pending_ id.
+# The simulator job cannot cut the radio; this checks the visible list after a save.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-amount-input
+    timeout: 60000
+- tapOn:
+    id: expense-amount-input
+- eraseText: 30
+- inputText: "8"
+- tapOn:
+    id: expense-title-input
+- inputText: "stable-expense-id"
+- hideKeyboard:
+    optional: true
+- scrollUntilVisible:
+    element:
+      id: expense-save-btn
+    direction: DOWN
+    timeout: 30000
+- tapOn:
+    id: expense-save-btn
+- extendedWaitUntil:
+    visible:
+      id: screenshot-space-detail-root
+    timeout: 60000
+- assertNotVisible: "pending_"
+- takeScreenshot: f191-no-provisional-id

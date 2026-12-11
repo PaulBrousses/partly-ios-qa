@@ -1,0 +1,28 @@
+# Group payment / several payers. Same deep link as maestro/e2e-phase12-items-multipayers-ios.yaml.
+# F087's lost-replay assertion is not encoded in that Android recipe; this checks the payer UI.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-receipt-demo-items-multipayers?spaceId=native-r5-paid-cycle&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-scan-compose
+    timeout: 60000
+- scrollUntilVisible:
+    element:
+      id: scan-compose-payer-seed-user-bob
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
+- tapOn:
+    id: scan-compose-payer-seed-user-bob
+- takeScreenshot: p0-multipayers-compose

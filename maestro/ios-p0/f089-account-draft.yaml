@@ -1,0 +1,39 @@
+# F089 — a draft typed on account A must not remain after switching to account B.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-title-input
+    timeout: 60000
+- tapOn:
+    id: expense-title-input
+- inputText: "alice-private-draft"
+- hideKeyboard:
+    optional: true
+- takeScreenshot: f089-alice-draft
+- openLink: "partly://e2e-logout"
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN_BOB}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-title-input
+    timeout: 60000
+- assertNotVisible: "alice-private-draft"
+- takeScreenshot: f089-bob-draft-cleared

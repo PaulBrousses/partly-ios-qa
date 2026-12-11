@@ -1,0 +1,20 @@
+# F192 — a fully paid group must not offer "Send notification" for that debt.
+appId: com.pepite-webagency.partly
+---
+- launchApp:
+    clearState: false
+    stopApp: true
+- runFlow:
+    file: ../include/bootstrap-auth-ready-ios.yaml
+- openLink: "partly://e2e-login?token=${TOKEN}&lang=en"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-home-data-ready
+    timeout: 120000
+- openLink: "partly://e2e-space-detail?spaceId=native-r5-paid-reminder&tab=settlements"
+- extendedWaitUntil:
+    visible:
+      id: screenshot-space-settlements-root
+    timeout: 60000
+- assertNotVisible: "Send notification"
+- takeScreenshot: f192-no-reminder-on-paid-debt
