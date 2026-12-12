@@ -33,14 +33,14 @@ appId: com.pepite-webagency.partly
 - tapOn: "Delete permanently"
 # unavailable is retried by the callable client. Wait for the lost-response alert,
 # then dismiss it, before opening the expense form.
+# The message is not always exposed to XCUITest. The alert's OK button is.
+# The callable client can wait out its own timeout before that button appears.
 - extendedWaitUntil:
-    visible:
-      text: "(?s).*Error deleting account.*"
-    timeout: 360000
+    visible: "OK"
+    timeout: 600000
 - tapOn: "OK"
 - extendedWaitUntil:
-    notVisible:
-      text: "(?s).*Error deleting account.*"
+    notVisible: "OK"
     timeout: 20000
 - tapOn:
     text: "Close"
