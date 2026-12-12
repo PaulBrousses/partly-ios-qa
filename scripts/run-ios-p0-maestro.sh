@@ -48,9 +48,27 @@ restore_emulator_data_plane() {
   fi
   echo "Restored emulator network"
 }
+raise_host_links() {
+  if [[ ! -s "${WORK:-}/host-ifaces-down" ]]; then
+    return 0
+  fi
+  local iface
+  while IFS= read -r iface; do
+    [[ -n "$iface" ]] || continue
+    sudo ifconfig "$iface" up || true
+    echo "Host link up: $iface"
+  done < "$WORK/host-ifaces-down"
+  : > "$WORK/host-ifaces-down"
+}
 cleanup() {
   local code=$?
   trap - EXIT
+  if [[ -n "${HOST_LINK_PID:-}" ]]; then
+    kill "$HOST_LINK_PID" 2>/dev/null || true
+    wait "$HOST_LINK_PID" 2>/dev/null || true
+    HOST_LINK_PID=""
+  fi
+  raise_host_links
   restore_emulator_data_plane
   stop_video
   publish_qa || true
@@ -72,6 +90,24 @@ wait_port() {
   return 1
 }
 
+# NetInfo on the iOS simulator follows the Mac's interfaces. Only isConnected
+# false is offline while emulators are on, so the host links (not lo0) go down
+# for the save. Loopback, Metro and the emulators stay up.
+drop_host_links() {
+  : > "$WORK/host-ifaces-down"
+  local iface flags
+  for iface in $(ifconfig -l); do
+    case "$iface" in
+      lo*) continue ;;
+    esac
+    flags="$(ifconfig "$iface" 2>/dev/null | awk 'NR==1 { print; exit }')"
+    if [[ "$flags" == *"<UP,"* ]]; then
+      echo "$iface" >> "$WORK/host-ifaces-down"
+      sudo ifconfig "$iface" down && echo "Host link down: $iface" || echo "Could not down $iface"
+    fi
+  done
+  echo "Host offline window: $(paste -sd, "$WORK/host-ifaces-down" 2>/dev/null || true)"
+}
 # NetInfo on the simulator stays "connected" while emulators are enabled, so the
 # save is attempted online. Dropping these ports makes that write fail and hands
 # it to the offline queue. Auth (9099) and Metro (8081) stay open.
@@ -245,13 +281,20 @@ run_f190_once() {
   sleep 600
   run_maestro "${label}-dismiss" "$ROOT/maestro/ios-p0/f190-dismiss.yaml" || code=$?
   if [[ "$code" != 0 ]]; then return "$code"; fi
-  block_emulator_data_plane || code=$?
-  if [[ "$code" != 0 ]]; then
-    restore_emulator_data_plane
-    return "$code"
-  fi
+  # Drop the Mac's links just as Maestro reaches the save, then bring them back.
+  # lo0 stays up, so the emulators and the XCTest driver keep working.
+  (
+    sleep 12
+    drop_host_links
+    sleep 60
+    raise_host_links
+  ) >> "$WORK/host-link.log" 2>&1 &
+  HOST_LINK_PID=$!
   run_maestro "${label}-offline" "$ROOT/maestro/ios-p0/f190-offline-save.yaml" || code=$?
-  restore_emulator_data_plane
+  kill "$HOST_LINK_PID" 2>/dev/null || true
+  wait "$HOST_LINK_PID" 2>/dev/null || true
+  HOST_LINK_PID=""
+  raise_host_links
   if [[ "$code" != 0 ]]; then return "$code"; fi
   wait_port 8080 || return 1
   run_maestro "${label}-online" "$ROOT/maestro/ios-p0/f190-back-online.yaml" || code=$?
@@ -266,6 +309,7 @@ publish_qa() {
   mkdir -p "$QA_PUBLISH/screenshots" "$QA_PUBLISH/video" "$QA_PUBLISH/logs"
   cp "$WORK/maestro/junit.xml" "$QA_PUBLISH/junit.xml" 2>/dev/null || true
   cp "$WORK/maestro/maestro.log" "$QA_PUBLISH/logs/maestro.log" 2>/dev/null || true
+  cp "$WORK/host-link.log" "$QA_PUBLISH/logs/host-link.log" 2>/dev/null || true
   cp "$WORK/maestro/final-screen.png" "$QA_PUBLISH/screenshots/final-screen.png" 2>/dev/null || true
   if [[ -d "$WORK/maestro/output" ]]; then
     find "$WORK/maestro/output" -type f \( -name '*.png' -o -name 'crash-report.txt' -o -name 'maestro.log' \) -print0 \

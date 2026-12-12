@@ -1,19 +1,22 @@
-# F190 part 2. The shell has already blocked Firestore, Functions and Storage.
-# NetInfo still reports the simulator as connected, so the save is attempted
-# online, fails, and is handed to the offline queue, which the sealed journal
-# refuses. The typed title stays in the form; absence is checked after reconnect.
+# F190 part 2. A background shell drops every host interface except lo0 for
+# about 60 seconds. NetInfo then reports isConnected false, so the premium
+# save goes through the offline queue and the sealed journal refuses it.
 appId: com.pepite-webagency.partly
 ---
 - extendedWaitUntil:
     visible:
       id: expense-save-btn
-    timeout: 20000
+    timeout: 30000
+- extendedWaitUntil:
+    visible: "Offline mode"
+    timeout: 40000
+- takeScreenshot: f190-offline-indicator
 - tapOn:
     id: expense-save-btn
 - extendedWaitUntil:
     visible:
       text: "(?s)Unable to save expense.*"
-    timeout: 120000
+    timeout: 45000
 - takeScreenshot: p0-deletion-offline-refused
 - tapOn:
     text: "OK"
