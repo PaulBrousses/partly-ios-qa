@@ -233,12 +233,11 @@ async function main() {
     if (existing) return existing.id;
     const parentId = BUNDLES.find((item) => item.id === bundleIdentifier)?.parent;
     const parent = parentId ? await easBundle(parentId) : null;
+    const input = { bundleIdentifier, appleTeamId: team.id };
+    if (parent) input.parentAppleAppId = parent;
     const made = await graphql(expoToken, `mutation($input: AppleAppIdentifierInput!, $accountId: ID!) {
       appleAppIdentifier { createAppleAppIdentifier(appleAppIdentifierInput: $input, accountId: $accountId) { id } }
-    }`, {
-      accountId,
-      input: { bundleIdentifier, appleTeamId: team.id, parentAppleAppId: parent },
-    });
+    }`, { accountId, input });
     return made.appleAppIdentifier.createAppleAppIdentifier.id;
   }
 

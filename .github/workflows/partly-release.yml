@@ -26,6 +26,11 @@ on:
         description: partly-app branch, tag, or commit
         default: main
         required: true
+      only_credentials:
+        description: Renew Apple credentials only, without building or submitting
+        type: boolean
+        default: false
+        required: true
 
 permissions:
   contents: read
@@ -112,7 +117,7 @@ jobs:
   release:
     name: mobile-release
     needs: ios-credentials
-    if: always() && (needs.ios-credentials.result == 'success' || needs.ios-credentials.result == 'skipped')
+    if: always() && inputs.only_credentials == false && (needs.ios-credentials.result == 'success' || needs.ios-credentials.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
