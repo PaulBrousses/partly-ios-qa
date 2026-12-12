@@ -1,0 +1,32 @@
+# F190 part 1b. The shell has waited out the callable. The error alert is up,
+# but its label is not in the accessibility tree, so the OK control is tapped
+# by position. The form is then filled and left on screen.
+appId: com.pepite-webagency.partly
+---
+- tapOn:
+    point: "50%,56%"
+- openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
+- extendedWaitUntil:
+    visible:
+      id: expense-screen-root
+    timeout: 60000
+- tapOn:
+    text: "Close"
+    optional: true
+- tapOn:
+    id: expense-amount-input
+- eraseText: 30
+- inputText: "17"
+- tapOn:
+    id: expense-title-input
+- inputText: "After account deletion"
+- hideKeyboard:
+    optional: true
+- scrollUntilVisible:
+    element:
+      id: expense-save-btn
+    direction: DOWN
+    timeout: 30000
+    visibilityPercentage: 40
+    centerElement: false
+- takeScreenshot: p0-deletion-form-ready

@@ -241,6 +241,10 @@ run_f190_once() {
   local code=0
   run_maestro "${label}-seal" "$ROOT/maestro/ios-p0/f190-deletion.yaml" || code=$?
   if [[ "$code" != 0 ]]; then return "$code"; fi
+  echo "Waiting for the deletion callable to show its alert"
+  sleep 600
+  run_maestro "${label}-dismiss" "$ROOT/maestro/ios-p0/f190-dismiss.yaml" || code=$?
+  if [[ "$code" != 0 ]]; then return "$code"; fi
   block_emulator_data_plane || code=$?
   if [[ "$code" != 0 ]]; then
     restore_emulator_data_plane
