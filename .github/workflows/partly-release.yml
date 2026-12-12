@@ -1,0 +1,286 @@
+name: Partly release
+
+# Manual only. This repository holds the workflow; the private app is checked
+# out at run time and is not published. No production environment exists here.
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Stores to build
+        type: choice
+        options: [all, ios, android]
+        default: all
+        required: true
+      submit:
+        description: Submit the finished build
+        type: boolean
+        default: true
+        required: true
+      track:
+        description: EAS submit profile
+        type: choice
+        options: [internal, production]
+        default: production
+        required: true
+      ref:
+        description: partly-app branch, tag, or commit
+        default: main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: partly-release
+  cancel-in-progress: false
+
+jobs:
+  ios-credentials:
+    name: ios-credentials
+    if: inputs.platform != 'android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      FASTLANE_SKIP_UPDATE_CHECK: '1'
+      FASTLANE_HIDE_CHANGELOG: '1'
+      SPACESHIP_SKIP_2FA_UPGRADE: '1'
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 20
+
+      - name: Renew the distribution certificate and App Store profiles
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$ASC_API_KEY_P8" || { echo "::error::Secret ASC_API_KEY_P8 is missing." >&2; exit 1; }
+          test -n "$ASC_KEY_ID" || { echo "::error::Secret ASC_KEY_ID is missing." >&2; exit 1; }
+          test -n "$ASC_ISSUER_ID" || { echo "::error::Secret ASC_ISSUER_ID is missing." >&2; exit 1; }
+          test -n "$APPLE_TEAM_ID" || { echo "::error::Secret APPLE_TEAM_ID is missing." >&2; exit 1; }
+          echo "::add-mask::$ASC_KEY_ID"
+          echo "::add-mask::$ASC_ISSUER_ID"
+          echo "::add-mask::$APPLE_TEAM_ID"
+          umask 077
+          key="$RUNNER_TEMP/AuthKey.p8"
+          api_json="$RUNNER_TEMP/asc-api-key.json"
+          out="$RUNNER_TEMP/ios-certs"
+          mkdir -p "$out"
+          printf '%s\n' "$ASC_API_KEY_P8" > "$key"
+          chmod 600 "$key"
+          ASC_KEY_FILE="$key" ASC_JSON="$api_json" node <<'NODE'
+          const fs = require('fs');
+          const key = fs.readFileSync(process.env.ASC_KEY_FILE, 'utf8');
+          fs.writeFileSync(process.env.ASC_JSON, JSON.stringify({
+            key_id: process.env.ASC_KEY_ID,
+            issuer_id: process.env.ASC_ISSUER_ID,
+            key,
+            in_house: false,
+          }), { mode: 0o600 });
+          NODE
+          chmod 600 "$api_json"
+          sudo gem install fastlane --no-document
+          # Reuse a still-valid distribution certificate. Create one only when
+          # Apple has none. Renew the App Store profiles for the app and widget.
+          fastlane cert \
+            --api_key_path "$api_json" \
+            --team_id "$APPLE_TEAM_ID" \
+            --output_path "$out"
+          fastlane sigh \
+            --api_key_path "$api_json" \
+            --team_id "$APPLE_TEAM_ID" \
+            --app_identifier com.pepite-webagency.partly \
+            --skip_install \
+            --output_path "$out"
+          fastlane sigh \
+            --api_key_path "$api_json" \
+            --team_id "$APPLE_TEAM_ID" \
+            --app_identifier com.pepite-webagency.partly.PartlyWidget \
+            --skip_install \
+            --output_path "$out"
+          echo "Apple distribution certificate and App Store profiles are present for the app and the widget."
+          echo "eas-cli 24.8.0 does not import that certificate during a non-interactive build."
+
+      - name: Remove temporary Apple credentials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/asc-api-key.json" "$RUNNER_TEMP/ios-certs"
+
+  release:
+    name: mobile-release
+    needs: ios-credentials
+    if: always() && (needs.ios-credentials.result == 'success' || needs.ios-credentials.result == 'skipped')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CI: '1'
+    steps:
+      - name: Checkout the requested app revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: PaulBrousses/partly-app
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PARTLY_APP_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Remove credentials from the app checkout
+        env:
+          PARTLY_APP_READ_TOKEN: ${{ secrets.PARTLY_APP_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          git remote set-url origin https://github.com/PaulBrousses/partly-app.git
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local --unset-all http.extraheader || true
+          url="$(git remote get-url origin)"
+          case "$url" in
+            *@*|*'ghp_'*|*'github_pat_'*|*'ghs_'*) echo "Credential remained on the app remote" >&2; exit 1 ;;
+          esac
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Require the requested partly-app revision
+        env:
+          PARTLY_APP_READ_TOKEN: ${{ secrets.PARTLY_APP_READ_TOKEN }}
+          REQUESTED_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$PARTLY_APP_READ_TOKEN" || { echo "::error::Secret PARTLY_APP_READ_TOKEN is missing." >&2; exit 1; }
+          ref="${REQUESTED_REF:-main}"
+          case "$ref" in
+            *[!A-Za-z0-9._/-]*|-*|*/*..*) echo "Ref is not a branch, tag, or commit." >&2; exit 1 ;;
+          esac
+          remote_sha="$(
+            curl -fsS \
+              -H "Authorization: Bearer ${PARTLY_APP_READ_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/PaulBrousses/partly-app/commits/${ref}" \
+              | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const j=JSON.parse(s); if(!j.sha) process.exit(1); process.stdout.write(j.sha);})'
+          )"
+          local_sha="$(git rev-parse HEAD)"
+          test "$local_sha" = "$remote_sha"
+          echo "Verified partly-app $(git rev-parse --short HEAD)"
+
+      - name: Check release credentials before the long gates
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          PLATFORM: ${{ inputs.platform }}
+          SUBMIT: ${{ inputs.submit }}
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN" || { echo "::error::Secret EXPO_TOKEN is missing. No build was started." >&2; exit 1; }
+          if [ "$PLATFORM" = ios ] || [ "$PLATFORM" = all ]; then
+            test -n "$ASC_API_KEY_P8" || { echo "::error::Secret ASC_API_KEY_P8 is missing." >&2; exit 1; }
+            test -n "$ASC_KEY_ID" || { echo "::error::Secret ASC_KEY_ID is missing." >&2; exit 1; }
+            test -n "$ASC_ISSUER_ID" || { echo "::error::Secret ASC_ISSUER_ID is missing." >&2; exit 1; }
+            test -n "$APPLE_TEAM_ID" || { echo "::error::Secret APPLE_TEAM_ID is missing." >&2; exit 1; }
+          fi
+          if [ "$SUBMIT" = true ] && { [ "$PLATFORM" = android ] || [ "$PLATFORM" = all ]; }; then
+            test -n "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" || { echo "::error::Secret GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is missing. Android submission is refused and no build was started." >&2; exit 1; }
+            printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); if(j.type!=="service_account"||!j.client_email||!j.private_key) process.exit(1)' \
+              || { echo "::error::GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is not a service-account key." >&2; exit 1; }
+          fi
+          npx --yes eas-cli@24.8.0 whoami > /dev/null || { echo "::error::EXPO_TOKEN was refused by EAS." >&2; exit 1; }
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Refuse an already built store build number
+        if: inputs.submit
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          for p in ios android; do
+            [ "$PLATFORM" = all ] || [ "$PLATFORM" = "$p" ] || continue
+            if [ "$p" = ios ]; then local_bn=$(node -p 'require("./app.json").expo.ios.buildNumber'); else local_bn=$(node -p 'require("./app.json").expo.android.versionCode'); fi
+            npx --yes eas-cli@24.8.0 build:list --platform "$p" --build-profile production --status finished --limit 1 --json --non-interactive > "$RUNNER_TEMP/eas-latest-$p.json"
+            node scripts/verify-eas-builds.cjs --assert-new-build-number "$p" "$local_bn" "$RUNNER_TEMP/eas-latest-$p.json"
+          done
+
+      - name: Run the app CI gates
+        run: npm run ci
+
+      - name: Build the JavaScript bundle
+        run: npm run build:bundle
+
+      - name: Prepare the App Store Connect API key
+        if: inputs.platform != 'android'
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$ASC_KEY_ID"
+          echo "::add-mask::$ASC_ISSUER_ID"
+          echo "::add-mask::$APPLE_TEAM_ID"
+          umask 077
+          key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s\n' "$ASC_API_KEY_P8" > "$key"
+          chmod 600 "$key"
+          {
+            echo "EXPO_ASC_API_KEY_PATH=$key"
+            echo "EXPO_ASC_KEY_ID=$ASC_KEY_ID"
+            echo "EXPO_ASC_ISSUER_ID=$ASC_ISSUER_ID"
+            echo "EXPO_APPLE_TEAM_ID=$APPLE_TEAM_ID"
+          } >> "$GITHUB_ENV"
+
+      - name: Prepare the Google Play credential
+        if: inputs.submit && (inputs.platform == 'android' || inputs.platform == 'all')
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" || { echo "::error::Secret GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is missing. Android submission is refused." >&2; exit 1; }
+          printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON" > google-service-account.json
+          chmod 600 google-service-account.json
+
+      - name: Build and submit when requested
+        shell: bash
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+          SUBMIT: ${{ inputs.submit }}
+          TRACK: ${{ inputs.track }}
+          EXPO_NO_CAPABILITY_SYNC: '1'
+        run: |
+          set -euo pipefail
+          test -n "$EXPO_TOKEN" || { echo "::error::EXPO_TOKEN is not configured. No build was started." >&2; exit 1; }
+          case "$PLATFORM" in all|ios|android) ;; *) echo "Unknown platform." >&2; exit 1 ;; esac
+          case "$TRACK" in internal|production) ;; *) echo "Unknown track." >&2; exit 1 ;; esac
+          args=(build --platform "$PLATFORM" --profile production --non-interactive --wait --json)
+          if [ "$SUBMIT" = true ]; then args+=(--auto-submit-with-profile "$TRACK"); fi
+          npx --yes eas-cli@24.8.0 "${args[@]}" > "$RUNNER_TEMP/eas-build-results.json" \
+            || { echo "::error::eas build failed. The Expo build logs contain the native error." >&2; exit 1; }
+          files=()
+          for id in $(node scripts/verify-eas-builds.cjs --ids "$RUNNER_TEMP/eas-build-results.json"); do
+            out="$RUNNER_TEMP/eas-build-$id.json"
+            for attempt in $(seq 1 60); do
+              npx --yes eas-cli@24.8.0 build:view "$id" --json > "$out"
+              node scripts/verify-eas-builds.cjs --pending "$out" || break
+              sleep 30
+            done
+            files+=("$out")
+          done
+          node scripts/verify-eas-builds.cjs --final "$PLATFORM" "${files[@]}"
+
+      - name: Remove temporary store credentials
+        if: always()
+        run: rm -f google-service-account.json "$RUNNER_TEMP/AuthKey.p8"
