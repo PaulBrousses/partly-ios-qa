@@ -1,11 +1,10 @@
 name: iOS P0 QA
 
-# Push only. Standard macos-26 runners are free on a public repository.
+# Manual only. Standard macos-26 runners are free on a public repository.
 # This repository holds the harness only. The private app is fetched at the
 # pinned commit with PARTLY_APP_READ_TOKEN and is not published.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
