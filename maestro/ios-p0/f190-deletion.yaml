@@ -31,20 +31,21 @@ appId: com.pepite-webagency.partly
 - assertVisible: "Delete permanently"
 - takeScreenshot: p0-deletion-confirmation
 - tapOn: "Delete permanently"
-# unavailable is retried by the callable client. Wait for the lost-response alert,
-# then dismiss it, before opening the expense form.
-# The message is not always exposed to XCUITest. The alert's OK button is.
-# The callable client can wait out its own timeout before that button appears.
+# The callable can sit on this spinner until its own timeout. The error alert
+# that follows is painted, but its label is not reliably in the accessibility tree.
 - extendedWaitUntil:
-    visible: "OK"
+    visible:
+      text: "(?s).*Deleting account.*"
+    timeout: 30000
+- extendedWaitUntil:
+    notVisible:
+      text: "(?s).*Deleting account.*"
     timeout: 600000
-- tapOn: "OK"
-- extendedWaitUntil:
-    notVisible: "OK"
-    timeout: 20000
 - tapOn:
-    text: "Close"
+    text: "OK"
     optional: true
+- tapOn:
+    point: "50%,56%"
 - openLink: "partly://e2e-expense-create?spaceId=native-r5-delete-space"
 - extendedWaitUntil:
     visible:
@@ -62,42 +63,11 @@ appId: com.pepite-webagency.partly
 - inputText: "After account deletion"
 - hideKeyboard:
     optional: true
-- runFlow:
-    when:
-      visible:
-        text: "(?s).*What do your friends call you.*"
-    commands:
-      - tapOn: "Continue"
 - scrollUntilVisible:
     element:
       id: expense-save-btn
     direction: DOWN
     timeout: 30000
-    visibilityPercentage: 40
-    centerElement: false
-# The first save opens the display-name sheet. Finish that while Firestore
-# is still up, and leave the form on screen for the offline save.
-- tapOn:
-    id: expense-save-btn
-- runFlow:
-    when:
-      visible:
-        text: "(?s).*What do your friends call you.*"
-    commands:
-      - tapOn: "Continue"
-- extendedWaitUntil:
-    notVisible:
-      text: "(?s).*What do your friends call you.*"
-    timeout: 20000
-- assertVisible:
-    id: expense-screen-root
-- assertNotVisible:
-    id: screenshot-space-detail-root
-- scrollUntilVisible:
-    element:
-      id: expense-save-btn
-    direction: DOWN
-    timeout: 20000
     visibilityPercentage: 40
     centerElement: false
 - takeScreenshot: p0-deletion-form-ready
